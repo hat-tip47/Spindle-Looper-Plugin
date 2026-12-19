@@ -1,0 +1,273 @@
+//! The window: the tracks, pedal buttons, key assignments, levels.
+
+use crate::engine::{Cmd, State};
+use crate::looper::{Action, Func};
+use crate::params::{key_letter, letter_to_pc, note_name, ClockMode, SpParams};
+use crate::Shared;
+use nih_plug::prelude::*;
+use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow, widgets::ParamSlider};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+fn state_look(s: State) -> (&'static str, egui::Color32) {
+    match s {
+        State::Empty => ("EMPTY", egui::Color32::GRAY),
+        State::Recording => ("RECORDING", egui::Color32::from_rgb(230, 60, 50)),
+        State::Playing => ("PLAYING", egui::Color32::from_rgb(70, 200, 90)),
+        State::Overdubbing => ("OVERDUB", egui::Color32::from_rgb(240, 160, 40)),
+        State::Stopped => ("STOPPED", egui::Color32::from_rgb(120, 150, 220)),
+        State::Muted => ("MUTED", egui::Color32::from_rgb(110, 110, 130)),
+    }
+}
+
+pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
+    create_egui_editor(
+        params.editor_state.clone(),
+        (),
+        |_, _| {},
+        move |ctx, setter, _| {
+            ctx.request_repaint(); // keep the position bars moving
+            let count = params.track_count.value() as usize;
+            let selected = shared.looper.selected.load(Ordering::Relaxed) as usize;
+            let base_len = shared.looper.base_len.load(Ordering::Relaxed) as f32;
+            let sync = shared.looper.sync.load(Ordering::Relaxed);
+            let host_playing = shared.looper.host_playing.load(Ordering::Relaxed);
+            let bar_len = shared.looper.bar_len.load(Ordering::Relaxed) as f32;
+            let armed = shared.looper.armed.load(Ordering::Relaxed);
+            let cued = shared.looper.cued.load(Ordering::Relaxed);
+            let learning = shared.learn.load(Ordering::Relaxed);
+            let push = |a: Action| {
+                let _ = shared.actions.push(a);
+            };
+
+            // Keys pressed while this window has focus: the same letters as
+            // Bitwig's keyboard piano, plus 1-8 to pick a track.
+            if learning < 0 {
+                let typed: Vec<String> = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::Text(t) => Some(t.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                let keys = params.key_snapshot();
+                let (up, down) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+                if up {
+                    push(Action::Func(Func::PrevTrack));
+                }
+                if down {
+                    push(Action::Func(Func::NextTrack));
+                }
+                for t in typed {
+                    if let Some(d) = t.chars().next().and_then(|c| c.to_digit(10)) {
+                        if d >= 1 && d as usize <= count {
+                            push(Action::Select(d as u8 - 1));
+                        }
+                    } else if let Some(pc) = letter_to_pc(&t) {
+                        if let Some(i) = keys.iter().position(|k| *k == pc) {
+                            push(Action::Func(Func::ALL[i]));
+                        }
+                    }
+                }
+            }
+
+            let egui_state = params.editor_state.clone();
+            ResizableWindow::new("spindle").min_size(egui::vec2(560.0, 300.0)).show(ctx, egui_state.as_ref(), |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let sel = &shared.tracks[selected.min(shared.tracks.len() - 1)];
+                    let (text, color) = state_look(State::from_u8(sel.state.load(Ordering::Relaxed)));
+                    let sr = sel.sr.load(Ordering::Relaxed).max(1) as f32;
+
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Spindle").size(18.0).strong());
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(format!("Track {}", selected + 1)).size(20.0).strong());
+                        ui.label(egui::RichText::new(text).size(20.0).strong().color(color));
+                        ui.add_space(8.0);
+                        if sync && bar_len > 0.0 {
+                            let t = if host_playing { "▶" } else { "■ waiting for transport" };
+                            ui.label(format!("{t}   1 bar = {:.2} s", bar_len / sr));
+                        } else if sync {
+                            ui.label(if host_playing { "▶" } else { "■ waiting for transport" });
+                        } else if base_len > 0.0 {
+                            ui.label(format!("loop {:.2} s", base_len / sr));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for f in Func::ALL[Func::PEDALS..].iter().rev() {
+                                if ui.button(f.label()).clicked() {
+                                    push(Action::Func(*f));
+                                }
+                            }
+                            ui.add_space(8.0);
+                            // The clock switch: free running, or locked to Bitwig's transport.
+                            let (text, color, tip, next) = if sync {
+                                ("⏵ TRANSPORT", egui::Color32::from_rgb(90, 170, 240),
+                                 "Locked to Bitwig: recordings start on the next bar and last whole bars, \
+                                  loops start and stop with the transport. Click to run free.",
+                                 ClockMode::Free)
+                            } else {
+                                ("⟳ FREE", egui::Color32::from_rgb(200, 200, 200),
+                                 "Runs on its own clock, ignoring Bitwig's transport. Click to lock to it.",
+                                 ClockMode::Transport)
+                            };
+                            let b = egui::Button::new(egui::RichText::new(text).strong().color(color))
+                                .min_size(egui::vec2(110.0, 22.0));
+                            if ui.add(b).on_hover_text(tip).clicked() {
+                                setter.begin_set_parameter(&params.clock);
+                                setter.set_parameter(&params.clock, next);
+                                setter.end_set_parameter(&params.clock);
+                            }
+                        });
+                    });
+
+                    ui.horizontal(|ui| {
+                        for f in &Func::ALL[..Func::PEDALS] {
+                            let b = egui::Button::new(egui::RichText::new(f.label()).size(13.0))
+                                .min_size(egui::vec2(72.0, 30.0));
+                            if ui.add(b).clicked() {
+                                push(Action::Func(*f));
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+
+                    egui::Grid::new("tracks").num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
+                        for i in 0..count.min(shared.tracks.len()) {
+                            let st = &shared.tracks[i];
+                            let state = State::from_u8(st.state.load(Ordering::Relaxed));
+                            let (text, color) = state_look(state);
+                            let len = st.len.load(Ordering::Relaxed) as f32;
+                            let pos = st.pos.load(Ordering::Relaxed) as f32;
+
+                            let num = egui::RichText::new(format!(" {} ", i + 1)).size(15.0).strong();
+                            if ui.add(egui::SelectableLabel::new(i == selected, num)).clicked() {
+                                push(Action::Select(i as u8));
+                            }
+
+                            let waiting = st.waiting.load(Ordering::Relaxed);
+                            let bit = 1u8 << i;
+                            let mut label = String::from(if armed & bit != 0 {
+                                "NEXT BAR…"
+                            } else if cued & bit != 0 {
+                                "CUED"
+                            } else if waiting {
+                                "FINISHING"
+                            } else if st.multiplying.load(Ordering::Relaxed) {
+                                "MULTIPLY"
+                            } else if st.fading.load(Ordering::Relaxed) {
+                                if matches!(state, State::Stopped | State::Muted) { "FADING OUT" } else { "FADING IN" }
+                            } else {
+                                text
+                            });
+                            if st.reverse.load(Ordering::Relaxed) {
+                                label.push_str(" ◀");
+                            }
+                            if st.half.load(Ordering::Relaxed) {
+                                label.push_str(" ½");
+                            }
+                            ui.add_sized([95.0, 18.0], egui::Label::new(egui::RichText::new(label).strong().color(color)));
+
+                            let frac = if state == State::Recording || len == 0.0 { 0.0 } else { pos / len };
+                            let secs = if state == State::Recording { pos / sr } else { len / sr };
+                            let mut info = if secs > 0.0 { format!("{secs:.1} s") } else { String::new() };
+                            if sync && bar_len > 0.0 && len > 0.0 {
+                                let bars = (len / bar_len).round();
+                                info.push_str(&format!("  {bars} bar{}", if bars == 1.0 { "" } else { "s" }));
+                            } else if base_len > 0.0 && len > 0.0 {
+                                info.push_str(&format!("  ×{}", (len / base_len).round()));
+                            }
+                            let dubs = st.layers.load(Ordering::Relaxed);
+                            if dubs > 0 {
+                                info.push_str(&format!("  {dubs} dubs"));
+                            }
+                            ui.add(egui::ProgressBar::new(frac).desired_width(170.0).fill(color).text(info));
+
+                            ui.horizontal(|ui| {
+                                for (label, cmd) in [
+                                    ("Rec", Cmd::RecDub),
+                                    ("Play", Cmd::PlayStop),
+                                    ("Undo", Cmd::Undo),
+                                    ("Rev", Cmd::Reverse),
+                                    ("½", Cmd::HalfSpeed),
+                                    ("×", Cmd::Multiply),
+                                    ("Clear", Cmd::Clear),
+                                ] {
+                                    if ui.small_button(label).clicked() {
+                                        push(Action::Track(i as u8, cmd));
+                                    }
+                                }
+                            });
+
+                            ui.add(ParamSlider::for_param(&params.tracks[i].level, setter).with_width(110.0));
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(4.0);
+
+                    egui::Grid::new("settings").num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.label(params.track_count.name());
+                        ui.add(ParamSlider::for_param(&params.track_count, setter).with_width(150.0));
+                        ui.label(params.after_rec.name());
+                        ui.add(ParamSlider::for_param(&params.after_rec, setter).with_width(150.0));
+                        ui.end_row();
+                        ui.label(params.dry_level.name());
+                        ui.add(ParamSlider::for_param(&params.dry_level, setter).with_width(150.0));
+                        ui.label(params.loop_level.name());
+                        ui.add(ParamSlider::for_param(&params.loop_level, setter).with_width(150.0));
+                        ui.end_row();
+                        ui.label(params.feedback.name()).on_hover_text(
+                            "While overdubbing, the existing loop fades to this much on every pass. \
+                             100% = nothing fades (normal). Lower = older layers die away like a tape loop.",
+                        );
+                        ui.add(ParamSlider::for_param(&params.feedback, setter).with_width(150.0));
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
+                        ui.label(params.fade_in.name())
+                            .on_hover_text("Play/Stop brings a track in gradually over this time. Off = straight in.");
+                        ui.add(ParamSlider::for_param(&params.fade_in, setter).with_width(150.0));
+                        ui.label(params.fade_out.name())
+                            .on_hover_text("Play/Stop fades a track out over this time. Press Play/Stop again during the fade to bring it back.");
+                        ui.add(ParamSlider::for_param(&params.fade_out, setter).with_width(150.0));
+                        ui.end_row();
+                    });
+
+                    let last = shared.last_note.load(Ordering::Relaxed);
+                    let heard = if last >= 0 {
+                        format!("Keys   (last note received: {}{})", note_name(last % 12), last as i32 / 12 - 2)
+                    } else {
+                        "Keys   (no notes received yet)".to_string()
+                    };
+                    egui::CollapsingHeader::new(heard).id_salt("keys").default_open(false).show(ui, |ui| {
+                        egui::Grid::new("keys").num_columns(6).spacing([10.0, 3.0]).show(ui, |ui| {
+                            for (i, (f, key)) in Func::ALL.iter().zip(params.keys()).enumerate() {
+                                let pc = key.load(Ordering::Relaxed);
+                                ui.label(f.label());
+                                if learning == i as i8 {
+                                    if ui.button("press a key…").clicked() {
+                                        shared.learn.store(-1, Ordering::Relaxed);
+                                    }
+                                } else {
+                                    let txt = if pc >= 0 {
+                                        format!("{} ({})", key_letter(pc), note_name(pc))
+                                    } else {
+                                        "not set".to_string()
+                                    };
+                                    if ui.button(txt).on_hover_text("Click, then press a key to change it").clicked() {
+                                        shared.learn.store(i as i8, Ordering::Relaxed);
+                                    }
+                                }
+                                if i % 3 == 2 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                        ui.small("Click a key to change it. With this window focused you can also type the letters, and use 1-8 or the up/down arrows to pick a track.");
+                    });
+                });
+            });
+        },
+    )
+}
