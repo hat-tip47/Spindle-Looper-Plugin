@@ -8,6 +8,11 @@ kept in time with each other.
 It can run on its own clock like a real pedal, ignoring the host's transport,
 or lock to the host's bars and tempo.
 
+## Download
+
+Linux builds (CLAP and VST3) are on the [Releases page](../../releases).
+**Windows versions coming soon.**
+
 ## Features
 
 - **Up to 8 loop tracks** (5 shown by default), layered and kept in sync. The
