@@ -15,12 +15,6 @@ crate-type = ["cdylib", "lib"]
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", features = ["assert_process_allocs"] }
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
 crossbeam-queue = "0.3"
-# For the fullscreen performance window (the same versions nih_plug_egui uses).
-baseview = { git = "https://github.com/RustAudio/baseview.git", rev = "9a0b42c09d712777b2edb4c5e0cb6baf21e988f0", features = ["opengl"] }
-egui-baseview = { git = "https://github.com/BillyDM/egui-baseview.git", rev = "ec70c3fe6b2f070dcacbc22924431edbe24bd1c0", features = ["opengl", "default_fonts"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.13"
 
 [dev-dependencies]
 hound = "3.5"

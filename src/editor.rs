@@ -1,6 +1,5 @@
-//! The window: the tracks, pedal buttons, key assignments, levels. The same
-//! layout is drawn in the plugin window and in the big fullscreen window,
-//! scaled to fit whichever size it's shown at.
+//! The window: the tracks, pedal buttons, key assignments, levels. Drag the
+//! corner to resize it: the layout scales to fit.
 
 use crate::engine::{Cmd, State};
 use crate::looper::{Action, Func};
@@ -11,7 +10,6 @@ use crate::params::{
 use crate::Shared;
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow, widgets::ParamSlider};
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -62,41 +60,8 @@ pub fn apply_scale(ctx: &egui::Context, s: f32) {
     ctx.set_style(style);
 }
 
-/// Wraps the egui editor to keep hold of the host connection, so the big
-/// window can change parameters too.
-struct SpEditor {
-    inner: Box<dyn Editor>,
-    shared: Arc<Shared>,
-}
-
-impl Editor for SpEditor {
-    fn spawn(&self, parent: ParentWindowHandle, context: Arc<dyn GuiContext>) -> Box<dyn std::any::Any + Send> {
-        *self.shared.gui.lock().unwrap() = Some(context.clone());
-        self.inner.spawn(parent, context)
-    }
-    fn size(&self) -> (u32, u32) {
-        self.inner.size()
-    }
-    fn set_scale_factor(&self, factor: f32) -> bool {
-        self.inner.set_scale_factor(factor)
-    }
-    fn param_value_changed(&self, id: &str, normalized_value: f32) {
-        self.inner.param_value_changed(id, normalized_value)
-    }
-    fn param_modulation_changed(&self, id: &str, modulation_offset: f32) {
-        self.inner.param_modulation_changed(id, modulation_offset)
-    }
-    fn param_values_changed(&self) {
-        self.inner.param_values_changed()
-    }
-}
-
-/// Host connection shared with the big window.
-pub type GuiSlot = Mutex<Option<Arc<dyn GuiContext>>>;
-
 pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
-    let sh = shared.clone();
-    let inner = create_egui_editor(
+    create_egui_editor(
         params.editor_state.clone(),
         (),
         |_, _| {},
@@ -106,23 +71,19 @@ pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Edit
                 let count = params.track_count.value() as usize;
                 handle_typed_keys(ctx, &params, &shared, count);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
-                crate::fullscreen::toggle(params.clone(), shared.clone());
-            }
             let (w, h) = params.editor_state.size();
             let s = fit_scale(egui::vec2(w as f32, h as f32));
             apply_scale(ctx, s);
             let egui_state = params.editor_state.clone();
             ResizableWindow::new("spindle").min_size(egui::vec2(560.0, 300.0)).show(ctx, egui_state.as_ref(), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| draw(ui, &params, &shared, setter, s, false));
+                egui::ScrollArea::vertical().show(ui, |ui| draw(ui, &params, &shared, setter, s));
             });
         },
-    )?;
-    Some(Box::new(SpEditor { inner, shared: sh }))
+    )
 }
 
-/// The whole layout, `s` times its normal size. `big` = in the fullscreen window.
-pub fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter: &ParamSetter, s: f32, big: bool) {
+/// The whole layout, `s` times its normal size.
+fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter: &ParamSetter, s: f32) {
         let count = params.track_count.value() as usize;
         let selected = shared.looper.selected.load(Ordering::Relaxed) as usize;
         let base_len = shared.looper.base_len.load(Ordering::Relaxed) as f32;
@@ -155,12 +116,6 @@ pub fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, set
                 ui.label(format!("loop {:.2} s", base_len / sr));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !big {
-                    let fs = egui::Button::new(egui::RichText::new("Fullscreen").strong());
-                    if ui.add(fs).on_hover_text("Open Spindle in a big window that fills the screen (F11)").clicked() {
-                        crate::fullscreen::toggle(params.clone(), shared.clone());
-                    }
-                }
                 for f in Func::ALL[Func::PEDALS..].iter().rev() {
                     if ui.button(f.label()).clicked() {
                         push(Action::Func(*f));

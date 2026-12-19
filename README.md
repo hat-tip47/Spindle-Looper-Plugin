@@ -54,11 +54,8 @@ keys:
 | U | A# | Previous track |
 | J | B  | Next track |
 
-The window can be resized, and everything scales to fit. The **Fullscreen**
-button (or **F11**) opens Spindle in its own big window with the same controls
-scaled up for playing live. In Bitwig it fills the space between Bitwig's top
-bar and bottom bar and stays in front of Bitwig; elsewhere it fills the screen.
-Close it with its close button, **Esc** or **F11**.
+Drag the window's bottom-right corner to make it bigger or smaller: everything
+scales to fit.
 
 Every key can be changed in the **Keys** section of the window: click a control,
 then press the key you want. When the plugin window itself has focus, you can

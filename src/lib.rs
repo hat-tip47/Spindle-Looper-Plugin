@@ -12,7 +12,6 @@ use std::sync::Arc;
 mod compat;
 mod editor;
 pub mod engine;
-mod fullscreen;
 pub mod looper;
 mod params;
 
@@ -30,11 +29,6 @@ pub struct Shared {
     pub learn: AtomicI8,
     /// Last note received (MIDI number), or -1.
     pub last_note: AtomicI8,
-    /// The fullscreen view is open / should close (the plugin is going away).
-    pub fs_open: AtomicBool,
-    pub fs_close: AtomicBool,
-    /// The host connection, for the big window to change settings with.
-    pub gui: editor::GuiSlot,
 }
 
 pub struct Spindle {
@@ -56,9 +50,6 @@ impl Default for Spindle {
                 actions: ArrayQueue::new(64),
                 learn: AtomicI8::new(-1),
                 last_note: AtomicI8::new(-1),
-                fs_open: AtomicBool::new(false),
-                fs_close: AtomicBool::new(false),
-                gui: std::sync::Mutex::new(None),
             }),
             looper,
             quit: Arc::new(AtomicBool::new(false)),
@@ -70,7 +61,6 @@ impl Default for Spindle {
 impl Drop for Spindle {
     fn drop(&mut self) {
         self.quit.store(true, Ordering::Relaxed);
-        self.shared.fs_close.store(true, Ordering::Release);
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
@@ -282,39 +272,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod window_check {
-    use super::*;
-
-    /// Stands in for the host in tests.
-    struct NoHost;
-    impl GuiContext for NoHost {
-        fn plugin_api(&self) -> PluginApi {
-            PluginApi::Clap
-        }
-        fn request_resize(&self) -> bool {
-            false
-        }
-        unsafe fn raw_begin_set_parameter(&self, _: ParamPtr) {}
-        unsafe fn raw_set_parameter_normalized(&self, _: ParamPtr, _: f32) {}
-        unsafe fn raw_end_set_parameter(&self, _: ParamPtr) {}
-        fn get_state(&self) -> PluginState {
-            unimplemented!()
-        }
-        fn set_state(&self, _: PluginState) {}
-    }
-
-    /// Opens the big window for a few seconds (run by hand: it shows a window).
-    #[test]
-    #[ignore]
-    fn fullscreen_window_opens_and_closes() {
-        let s = Spindle::default();
-        *s.shared.gui.lock().unwrap() = Some(Arc::new(NoHost));
-        fullscreen::toggle(s.params.clone(), s.shared.clone());
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        assert!(s.shared.fs_open.load(Ordering::Acquire), "window open");
-        s.shared.fs_close.store(true, Ordering::Release);
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        assert!(!s.shared.fs_open.load(Ordering::Acquire), "window closed");
-    }
-}
