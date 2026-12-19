@@ -36,9 +36,9 @@ Linux builds (CLAP and VST3) are on the [Releases page](../../releases).
 
 ## Controls
 
-Spindle listens for MIDI notes and reacts to the note name in any octave. The
-default keys match Bitwig's computer-keyboard piano, so with that turned on you
-can play the looper straight from your laptop keys:
+Spindle listens for MIDI notes. The default keys match Bitwig's computer-keyboard
+piano, so with that turned on you can play the looper straight from your laptop
+keys:
 
 | Key | Note | Action |
 |-----|------|--------|
@@ -60,6 +60,21 @@ also type those letters directly, use **1–8** to pick a track, and use the
 **up/down arrows** to move between tracks.
 
 Any MIDI controller or foot switch that sends notes works too.
+
+### Key Octave
+
+Only notes in the **Key Octave** work the looper, so the rest of a MIDI keyboard
+stays free for playing. It starts at **C1** (MIDI notes 36–47, the lowest octave
+of a 61-key keyboard). Use **−** and **+** in the window to move it anywhere from
+C-2 to C8. Octaves are named the way Bitwig names them (middle C, note 60, is C3).
+
+- Teaching a key in the **Keys** list also moves the Key Octave to wherever you
+  pressed it.
+- Tick **Any octave** to let every octave work the looper. This is handy with the
+  laptop keyboard, because it keeps working whatever octave Bitwig's keyboard
+  piano is set to.
+- The window shows the last note received, and says when it was outside the
+  Key Octave.
 
 ### Using it in Bitwig
 

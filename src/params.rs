@@ -36,6 +36,12 @@ pub struct SpParams {
 
     /// Which note (0 = C … 11 = B, any octave) triggers each control, in
     /// `Func::ALL` order. -1 = not assigned.
+    /// Only notes in this octave work the looper, so the rest of a MIDI
+    /// keyboard stays free for playing. Octaves are named like Bitwig's (MIDI
+    /// note 60 = C3), from -2 to 8. `ANY_OCTAVE` = every octave.
+    #[persist = "key-octave"]
+    pub key_octave: Arc<AtomicI8>,
+
     #[persist = "key-recdub"]
     pub key_recdub: Arc<AtomicI8>,
     #[persist = "key-playstop"]
@@ -134,6 +140,7 @@ impl Default for SpParams {
         // Y (half speed), E (multiply), T (all play/stop), U and J (previous/next track).
         Self {
             editor_state: EguiState::from_size(780, 440),
+            key_octave: Arc::new(AtomicI8::new(DEFAULT_OCTAVE)),
             key_recdub: Arc::new(AtomicI8::new(0)),   // C  = A
             key_playstop: Arc::new(AtomicI8::new(2)), // D  = S
             key_undo: Arc::new(AtomicI8::new(4)),     // E  = D
@@ -158,6 +165,26 @@ impl Default for SpParams {
             fade_in: fade_time("Fade In"),
             fade_out: fade_time("Fade Out"),
         }
+    }
+}
+
+pub const ANY_OCTAVE: i8 = -3;
+pub const MIN_OCTAVE: i8 = -2;
+pub const MAX_OCTAVE: i8 = 8;
+/// C1: the lowest octave of a 61-key keyboard.
+pub const DEFAULT_OCTAVE: i8 = 1;
+
+/// The octave a MIDI note is in, named like Bitwig's (60 = C3).
+pub fn octave_of(note: u8) -> i8 {
+    (note / 12) as i8 - 2
+}
+
+pub fn octave_text(oct: i8) -> String {
+    if oct == ANY_OCTAVE {
+        "any octave".into()
+    } else {
+        let lo = (oct as i32 + 2) * 12;
+        format!("C{oct}–B{oct} (notes {lo}–{})", (lo + 11).min(127))
     }
 }
 

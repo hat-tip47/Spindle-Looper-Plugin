@@ -2,7 +2,10 @@
 
 use crate::engine::{Cmd, State};
 use crate::looper::{Action, Func};
-use crate::params::{key_letter, letter_to_pc, note_name, ClockMode, SpParams};
+use crate::params::{
+    key_letter, letter_to_pc, note_name, octave_text, ClockMode, SpParams, ANY_OCTAVE, DEFAULT_OCTAVE, MAX_OCTAVE,
+    MIN_OCTAVE,
+};
 use crate::Shared;
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow, widgets::ParamSlider};
@@ -234,9 +237,47 @@ pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Edit
                         ui.end_row();
                     });
 
+                    // Which octave of a MIDI keyboard works the looper.
+                    let oct = params.key_octave.load(Ordering::Relaxed);
                     let last = shared.last_note.load(Ordering::Relaxed);
+                    ui.horizontal(|ui| {
+                        ui.label("Key Octave").on_hover_text(
+                            "Only keys in this octave work the looper; the rest of a MIDI keyboard plays as normal. \
+                             Teaching a key (in the Keys list) also moves it to the octave you pressed.",
+                        );
+                        let any = oct == ANY_OCTAVE;
+                        if ui.add_enabled(!any && oct > MIN_OCTAVE, egui::Button::new(" − ")).clicked() {
+                            params.key_octave.store(oct - 1, Ordering::Relaxed);
+                        }
+                        ui.label(egui::RichText::new(octave_text(oct)).strong());
+                        if ui.add_enabled(!any && oct < MAX_OCTAVE, egui::Button::new(" + ")).clicked() {
+                            params.key_octave.store(oct + 1, Ordering::Relaxed);
+                        }
+                        let mut any_now = any;
+                        if ui.checkbox(&mut any_now, "Any octave").on_hover_text(
+                            "Every octave works the looper: handy with the laptop keyboard, \
+                             whatever octave Bitwig's keyboard is set to.",
+                        ).changed() {
+                            let v = if any_now {
+                                ANY_OCTAVE
+                            } else if last >= 0 {
+                                (last / 12) - 2
+                            } else {
+                                DEFAULT_OCTAVE
+                            };
+                            params.key_octave.store(v, Ordering::Relaxed);
+                        }
+                    });
+
                     let heard = if last >= 0 {
-                        format!("Keys   (last note received: {}{})", note_name(last % 12), last as i32 / 12 - 2)
+                        let o = (last / 12) - 2;
+                        let outside = oct != ANY_OCTAVE && o != oct;
+                        format!(
+                            "Keys   (last note received: {}{}{})",
+                            note_name(last % 12),
+                            o,
+                            if outside { ", outside the key octave" } else { "" }
+                        )
                     } else {
                         "Keys   (no notes received yet)".to_string()
                     };
@@ -251,7 +292,8 @@ pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Edit
                                     }
                                 } else {
                                     let txt = if pc >= 0 {
-                                        format!("{} ({})", key_letter(pc), note_name(pc))
+                                        let o = if oct == ANY_OCTAVE { String::new() } else { oct.to_string() };
+                                        format!("{} ({}{o})", key_letter(pc), note_name(pc))
                                     } else {
                                         "not set".to_string()
                                     };

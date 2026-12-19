@@ -17,7 +17,7 @@ mod params;
 
 use engine::{Memory, Status};
 use looper::{Action, Func, Looper, LooperStatus, MAX_TRACKS};
-use params::{AfterRec, ClockMode, SpParams};
+use params::{octave_of, AfterRec, ClockMode, SpParams, ANY_OCTAVE};
 
 /// Things the window and the audio thread share.
 pub struct Shared {
@@ -71,9 +71,22 @@ impl Spindle {
     fn note_on(&mut self, note: u8) {
         self.shared.last_note.store(note as i8, Ordering::Relaxed);
         let pc = (note % 12) as i8;
-        let learn = self.shared.learn.swap(-1, Ordering::Relaxed);
+        let octave = &self.params.key_octave;
+        let in_octave = {
+            let o = octave.load(Ordering::Relaxed);
+            o == ANY_OCTAVE || o == octave_of(note)
+        };
+        let learn = self.shared.learn.load(Ordering::Relaxed);
+        if learn < 0 && !in_octave {
+            return; // a note for playing, not for the looper
+        }
+        self.shared.learn.store(-1, Ordering::Relaxed);
         let keys = self.params.keys();
         if learn >= 0 {
+            // Teaching a key also moves the key octave to where it was pressed.
+            if octave.load(Ordering::Relaxed) != ANY_OCTAVE {
+                octave.store(octave_of(note), Ordering::Relaxed);
+            }
             for k in keys {
                 if k.load(Ordering::Relaxed) == pc {
                     k.store(-1, Ordering::Relaxed);
@@ -219,3 +232,42 @@ impl Vst3Plugin for Spindle {
 
 nih_export_clap!(Spindle);
 nih_export_vst3!(Spindle);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::State;
+
+    /// Only notes in the key octave (C1 by default) work the looper;
+    /// "any octave" brings back every octave; teaching a key moves the octave.
+    #[test]
+    fn key_octave() {
+        let mut s = Spindle::default();
+        s.looper.prepare(1000.0);
+        s.looper.memories().iter().for_each(|m| m.service());
+        let state = |s: &Spindle| s.looper.tracks[0].state();
+
+        s.note_on(60); // C3: outside C1, just a note to play
+        assert_eq!(state(&s), State::Empty);
+        assert_eq!(s.shared.last_note.load(Ordering::Relaxed), 60, "still shown as received");
+        s.note_on(36); // C1: Record
+        assert_eq!(state(&s), State::Recording);
+        s.looper.tracks[0].command(engine::Cmd::Clear);
+
+        s.params.key_octave.store(params::ANY_OCTAVE, Ordering::Relaxed);
+        s.note_on(84); // C5 works in any octave
+        assert_eq!(state(&s), State::Recording);
+        s.looper.tracks[0].command(engine::Cmd::Clear);
+
+        // Teach Record to D4 (note 74): the key octave follows.
+        s.params.key_octave.store(1, Ordering::Relaxed);
+        s.shared.learn.store(0, Ordering::Relaxed);
+        s.note_on(74);
+        assert_eq!(s.params.key_octave.load(Ordering::Relaxed), 4);
+        assert_eq!(s.params.key_recdub.load(Ordering::Relaxed), 2);
+        s.note_on(38); // D1 no longer does anything
+        assert_eq!(state(&s), State::Empty);
+        s.note_on(74);
+        assert_eq!(state(&s), State::Recording);
+    }
+}
