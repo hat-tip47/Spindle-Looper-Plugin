@@ -130,8 +130,11 @@ fn level(name: &str, default_db: f32) -> FloatParam {
 /// 0 = no fade (just the usual click-free few milliseconds), up to 20 s.
 fn fade_time(name: &str) -> FloatParam {
     FloatParam::new(name, 0.0, FloatRange::Skewed { min: 0.0, max: 20.0, factor: 0.4 })
-        .with_unit(" s")
-        .with_value_to_string(Arc::new(|v| if v < 0.05 { "off".into() } else { format!("{v:.1}") }))
+        .with_value_to_string(Arc::new(|v| if v < 0.05 { "off".into() } else { format!("{v:.1} s") }))
+        .with_string_to_value(Arc::new(|t| {
+            let t = t.trim().trim_end_matches('s').trim();
+            if t.eq_ignore_ascii_case("off") { Some(0.0) } else { t.parse().ok() }
+        }))
 }
 
 impl Default for SpParams {

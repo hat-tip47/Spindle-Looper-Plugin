@@ -1793,10 +1793,13 @@ dependencies = [
 name = "spindle"
 version = "0.1.0"
 dependencies = [
+ "baseview",
  "crossbeam-queue",
+ "egui-baseview",
  "hound",
  "nih_plug",
  "nih_plug_egui",
+ "x11rb",
 ]
 
 [[package]]
