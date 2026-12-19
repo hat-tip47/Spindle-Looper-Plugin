@@ -86,7 +86,7 @@ impl Spindle {
 }
 
 impl Plugin for Spindle {
-    const NAME: &'static str = "Spindle";
+    const NAME: &'static str = "Spindle Looper Plugin";
     const VENDOR: &'static str = "Personal";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";

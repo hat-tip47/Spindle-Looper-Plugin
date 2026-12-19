@@ -81,7 +81,7 @@ pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Edit
                     let sr = sel.sr.load(Ordering::Relaxed).max(1) as f32;
 
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Spindle").size(18.0).strong());
+                        ui.label(egui::RichText::new("Spindle Looper Plugin").size(18.0).strong());
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new(format!("Track {}", selected + 1)).size(20.0).strong());
                         ui.label(egui::RichText::new(text).size(20.0).strong().color(color));
