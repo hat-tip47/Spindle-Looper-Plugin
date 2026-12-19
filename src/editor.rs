@@ -7,7 +7,7 @@ use crate::params::{
     key_letter, letter_to_pc, note_name, octave_text, ClockMode, SpParams, ANY_OCTAVE, DEFAULT_OCTAVE, MAX_OCTAVE,
     MIN_OCTAVE,
 };
-use crate::Shared;
+use crate::{x11win, Shared};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui, resizable_window::ResizableWindow, widgets::ParamSlider};
 use std::sync::atomic::Ordering;
@@ -63,9 +63,9 @@ pub fn apply_scale(ctx: &egui::Context, s: f32) {
 pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
     create_egui_editor(
         params.editor_state.clone(),
-        (),
+        WinState::default(),
         |_, _| {},
-        move |ctx, setter, _| {
+        move |ctx, setter, win| {
             ctx.request_repaint(); // keep the position bars moving
             if shared.learn.load(Ordering::Relaxed) < 0 {
                 let count = params.track_count.value() as usize;
@@ -74,16 +74,82 @@ pub fn create(params: Arc<SpParams>, shared: Arc<Shared>) -> Option<Box<dyn Edit
             let (w, h) = params.editor_state.size();
             let s = fit_scale(egui::vec2(w as f32, h as f32));
             apply_scale(ctx, s);
+            win.keep_placing(&params);
+            let mut toggle = ctx.input(|i| i.key_pressed(egui::Key::F11));
             let egui_state = params.editor_state.clone();
             ResizableWindow::new("spindle").min_size(egui::vec2(560.0, 300.0)).show(ctx, egui_state.as_ref(), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| draw(ui, &params, &shared, setter, s));
+                egui::ScrollArea::vertical().show(ui, |ui| toggle |= draw(ui, &params, &shared, setter, s, win.big));
             });
+            if toggle {
+                win.toggle(&params);
+            }
         },
     )
 }
 
-/// The whole layout, `s` times its normal size.
-fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter: &ParamSetter, s: f32) {
+/// Fullscreen: Spindle's own window grown to fill the middle of Bitwig (or
+/// the screen), and back again. Only ever the one window.
+#[derive(Default)]
+struct WinState {
+    big: bool,
+    /// The window's size and position to go back to.
+    restore: Option<((u32, u32), Option<(i32, i32)>)>,
+    /// The host's window, and where its frame should go (moved once the
+    /// host has resized it; retried for a moment).
+    placing: Option<(u32, (i32, i32), u32)>,
+    window: Option<u32>,
+}
+
+impl WinState {
+    fn toggle(&mut self, params: &SpParams) {
+        let state = &params.editor_state;
+        if self.big {
+            let (size, pos) = self.restore.take().unwrap_or(((BASE_W as u32, BASE_H as u32), None));
+            state.set_requested_size(size);
+            if let (Some(w), Some(p)) = (self.window, pos) {
+                self.placing = Some((w, p, 0));
+            }
+            self.big = false;
+            return;
+        }
+        let size = state.size();
+        let Some(l) = state.parent_window().and_then(|p| x11win::layout(p, size)) else {
+            // Can't see the windows (not on Linux/X11): just make it big.
+            self.restore = Some((size, None));
+            state.set_requested_size(((size.0 as f32 * 1.6) as u32, (size.1 as f32 * 1.6) as u32));
+            self.big = true;
+            return;
+        };
+        self.restore = Some((size, Some((l.frame.x, l.frame.y))));
+        self.window = Some(l.window);
+        let w = l.target.w.saturating_sub(l.extra_w).max(560);
+        let h = l.target.h.saturating_sub(l.extra_h).max(300);
+        state.set_requested_size((w, h));
+        self.placing = Some((l.window, (l.target.x, l.target.y), 0));
+        self.big = true;
+    }
+
+    /// Moves the window into place once the host has resized it.
+    fn keep_placing(&mut self, _params: &SpParams) {
+        let Some((win, pos, tries)) = self.placing else { return };
+        if tries % 6 == 0 {
+            if x11win::frame_pos(win).is_some_and(|p| (p.0 - pos.0).abs() <= 2 && (p.1 - pos.1).abs() <= 2) {
+                if tries > 0 {
+                    self.placing = None;
+                    return;
+                }
+            } else {
+                x11win::move_frame(win, pos);
+            }
+        }
+        self.placing = (tries < 90).then_some((win, pos, tries + 1));
+    }
+}
+
+/// The whole layout, `s` times its normal size. Returns true if Fullscreen
+/// was clicked.
+fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter: &ParamSetter, s: f32, big: bool) -> bool {
+        let mut fullscreen = false;
         let count = params.track_count.value() as usize;
         let selected = shared.looper.selected.load(Ordering::Relaxed) as usize;
         let base_len = shared.looper.base_len.load(Ordering::Relaxed) as f32;
@@ -116,6 +182,14 @@ fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter:
                 ui.label(format!("loop {:.2} s", base_len / sr));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (label, tip) = if big {
+                    ("Exit Fullscreen", "Back to the normal size (F11)")
+                } else {
+                    ("Fullscreen", "Fill Bitwig's window between its top and bottom bars (F11)")
+                };
+                if ui.add(egui::Button::new(egui::RichText::new(label).strong())).on_hover_text(tip).clicked() {
+                    fullscreen = true;
+                }
                 for f in Func::ALL[Func::PEDALS..].iter().rev() {
                     if ui.button(f.label()).clicked() {
                         push(Action::Func(*f));
@@ -326,6 +400,7 @@ fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter:
             });
             ui.small("Click a key to change it. With this window focused you can also type the letters, and use 1-8 or the up/down arrows to pick a track.");
         });
+        fullscreen
 }
 
 /// Keys pressed while a Spindle window has focus: the same letters as

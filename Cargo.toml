@@ -16,9 +16,16 @@ nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", features = ["a
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
 crossbeam-queue = "0.3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
 [dev-dependencies]
 hound = "3.5"
 
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# A modified copy of nih_plug_egui (see vendor/nih_plug_egui/README-SPINDLE.md).
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug_egui = { path = "vendor/nih_plug_egui" }

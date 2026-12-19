@@ -14,6 +14,7 @@ mod editor;
 pub mod engine;
 pub mod looper;
 mod params;
+mod x11win;
 
 use engine::{Memory, Status};
 use looper::{Action, Func, Looper, LooperStatus, MAX_TRACKS};

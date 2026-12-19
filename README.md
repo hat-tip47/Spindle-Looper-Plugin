@@ -55,7 +55,8 @@ keys:
 | J | B  | Next track |
 
 Drag the window's bottom-right corner to make it bigger or smaller: everything
-scales to fit.
+scales to fit. **Fullscreen** (or **F11**) grows the window to fill Bitwig's
+window between its top bar and bottom bar, and **Exit Fullscreen** puts it back.
 
 Every key can be changed in the **Keys** section of the window: click a control,
 then press the key you want. When the plugin window itself has focus, you can
