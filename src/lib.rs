@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
 mod compat;
 mod editor;
 pub mod engine;
