@@ -172,6 +172,14 @@ impl Plugin for Spindle {
             }
             _ => (t.pos_samples().unwrap_or(0), 0),
         };
+        self.looper.count_in = self.params.count_in.value() as u32;
+        self.looper.click_gain = self.params.click_level.value();
+        self.looper.beats_per_bar = t.time_sig_numerator.filter(|n| *n > 0).unwrap_or(4) as u32;
+        self.looper.trigger = self
+            .params
+            .wait_for_input
+            .value()
+            .then(|| util::db_to_gain(self.params.trigger_level.value()));
         self.looper.set_host(sync, t.playing, pos, bar_len);
         while let Some(a) = self.shared.actions.pop() {
             self.looper.action(a);
@@ -203,10 +211,10 @@ impl Plugin for Spindle {
             if channels >= 2 {
                 for (ch, s) in frame.iter_mut().enumerate() {
                     let c = ch.min(1);
-                    *s = inp[c] * dry + out[c] * wet;
+                    *s = inp[c] * dry + out[c] * wet + self.looper.click;
                 }
             } else {
-                *frame.get_mut(0).unwrap() = inp[0] * dry + (out[0] + out[1]) * 0.5 * wet;
+                *frame.get_mut(0).unwrap() = inp[0] * dry + (out[0] + out[1]) * 0.5 * wet + self.looper.click;
             }
         }
 

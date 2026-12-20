@@ -26,7 +26,7 @@ pub fn state_look(s: State) -> (&'static str, egui::Color32) {
 
 /// The size the layout is designed for. Bigger or smaller windows scale it.
 pub const BASE_W: f32 = 780.0;
-pub const BASE_H: f32 = 440.0;
+pub const BASE_H: f32 = 470.0;
 
 /// How much to scale the layout so all of it fits a window this size.
 pub fn fit_scale(size: egui::Vec2) -> f32 {
@@ -158,6 +158,9 @@ fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter:
         let bar_len = shared.looper.bar_len.load(Ordering::Relaxed) as f32;
         let armed = shared.looper.armed.load(Ordering::Relaxed);
         let cued = shared.looper.cued.load(Ordering::Relaxed);
+        let counting = shared.looper.counting.load(Ordering::Relaxed);
+        let count_beats = shared.looper.count_beats.load(Ordering::Relaxed);
+        let listening = shared.looper.listening.load(Ordering::Relaxed);
         let learning = shared.learn.load(Ordering::Relaxed);
         let push = |a: Action| {
             let _ = shared.actions.push(a);
@@ -243,19 +246,23 @@ fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter:
 
                 let waiting = st.waiting.load(Ordering::Relaxed);
                 let bit = 1u8 << i;
-                let mut label = String::from(if armed & bit != 0 {
-                    "NEXT BAR…"
+                let mut label: String = if counting & bit != 0 {
+                    format!("COUNT IN {count_beats}")
+                } else if armed & bit != 0 {
+                    "NEXT BAR…".into()
+                } else if listening & bit != 0 {
+                    "PLAY TO START".into()
                 } else if cued & bit != 0 {
-                    "CUED"
+                    "CUED".into()
                 } else if waiting {
-                    "FINISHING"
+                    "FINISHING".into()
                 } else if st.multiplying.load(Ordering::Relaxed) {
-                    "MULTIPLY"
+                    "MULTIPLY".into()
                 } else if st.fading.load(Ordering::Relaxed) {
-                    if matches!(state, State::Stopped | State::Muted) { "FADING OUT" } else { "FADING IN" }
+                    if matches!(state, State::Stopped | State::Muted) { "FADING OUT" } else { "FADING IN" }.into()
                 } else {
-                    text
-                });
+                    text.into()
+                };
                 if st.reverse.load(Ordering::Relaxed) {
                     label.push_str(" ◀");
                 }
@@ -319,6 +326,41 @@ fn draw(ui: &mut egui::Ui, params: &Arc<SpParams>, shared: &Arc<Shared>, setter:
             ui.add(ParamSlider::for_param(&params.feedback, setter).with_width(150.0 * s));
             ui.label("");
             ui.label("");
+            ui.end_row();
+            // How a new recording starts depends on the clock.
+            if sync {
+                ui.label(params.count_in.name()).on_hover_text(
+                    "Locked to Bitwig: Rec waits for the next bar, clicks this many bars, then records. \
+                     Off = start on the next bar line.",
+                );
+                ui.add(ParamSlider::for_param(&params.count_in, setter).with_width(150.0 * s));
+                ui.label(params.click_level.name());
+                ui.add(ParamSlider::for_param(&params.click_level, setter).with_width(150.0 * s));
+            } else {
+                let mut on = params.wait_for_input.value();
+                let r = ui.checkbox(&mut on, params.wait_for_input.name()).on_hover_text(
+                    "Free clock: after you press Rec on an empty track, recording waits for your first note, \
+                     so the loop starts exactly when you do.",
+                );
+                if r.changed() {
+                    setter.begin_set_parameter(&params.wait_for_input);
+                    setter.set_parameter(&params.wait_for_input, on);
+                    setter.end_set_parameter(&params.wait_for_input);
+                }
+                let peak = f32::from_bits(shared.looper.input_peak.load(Ordering::Relaxed));
+                let db = if peak > 0.0 { 20.0 * peak.log10() } else { -100.0 };
+                let thr = params.trigger_level.value();
+                ui.label(params.trigger_level.name()).on_hover_text(
+                    "Recording starts the moment your input gets this loud. The bar shows your input: \
+                     set the level just above the hum you get when not playing.",
+                );
+                ui.horizontal(|ui| {
+                    ui.add(ParamSlider::for_param(&params.trigger_level, setter).with_width(110.0 * s));
+                    let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+                    let col = if db >= thr { egui::Color32::from_rgb(90, 200, 90) } else { egui::Color32::GRAY };
+                    ui.add(egui::ProgressBar::new(frac).desired_width(60.0 * s).fill(col));
+                });
+            }
             ui.end_row();
             ui.label(params.fade_in.name())
                 .on_hover_text("Play/Stop brings a track in gradually over this time. Off = straight in.");

@@ -87,6 +87,16 @@ pub struct SpParams {
     pub fade_in: FloatParam,
     #[id = "fadeout"]
     pub fade_out: FloatParam,
+    /// Transport clock: bars of clicks before a new recording (0 = off).
+    #[id = "countin"]
+    pub count_in: IntParam,
+    #[id = "click"]
+    pub click_level: FloatParam,
+    /// Free clock: a new recording waits until you play.
+    #[id = "trigger"]
+    pub wait_for_input: BoolParam,
+    #[id = "triglevel"]
+    pub trigger_level: FloatParam,
 }
 
 impl SpParams {
@@ -142,7 +152,7 @@ impl Default for SpParams {
         // Default keys match Bitwig's computer-keyboard piano: A S D F G H,
         // Y (half speed), E (multiply), T (all play/stop), U and J (previous/next track).
         Self {
-            editor_state: EguiState::from_size(780, 440),
+            editor_state: EguiState::from_size(780, 470),
             key_octave: Arc::new(AtomicI8::new(DEFAULT_OCTAVE)),
             key_recdub: Arc::new(AtomicI8::new(0)),   // C  = A
             key_playstop: Arc::new(AtomicI8::new(2)), // D  = S
@@ -167,6 +177,21 @@ impl Default for SpParams {
                 .with_string_to_value(formatters::s2v_f32_percentage()),
             fade_in: fade_time("Fade In"),
             fade_out: fade_time("Fade Out"),
+            count_in: IntParam::new("Count-in", 2, IntRange::Linear { min: 0, max: 4 })
+                .with_value_to_string(Arc::new(|v| match v {
+                    0 => "off".into(),
+                    1 => "1 bar".into(),
+                    n => format!("{n} bars"),
+                }))
+                .with_string_to_value(Arc::new(|t| {
+                    let t = t.trim();
+                    if t.eq_ignore_ascii_case("off") { Some(0) } else { t.split_whitespace().next()?.parse().ok() }
+                })),
+            click_level: level("Click Level", -12.0),
+            wait_for_input: BoolParam::new("Wait For Input", true),
+            trigger_level: FloatParam::new("Trigger Level", -40.0, FloatRange::Linear { min: -60.0, max: -6.0 })
+                .with_unit(" dB")
+                .with_step_size(1.0),
         }
     }
 }

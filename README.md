@@ -31,6 +31,11 @@ Linux builds (CLAP and VST3) are on the [Releases page](../../releases).
 - **Fade in / fade out** times for Play/Stop, for smooth song endings.
 - **Free or Transport clock**: in Transport mode, recordings start on the next bar
   line, last whole bars, and the loops stop and start with the host.
+- **Count-in** (Transport clock): Rec clicks off 1–4 bars at the host's tempo
+  (2 by default) before recording starts on the bar line.
+- **Wait for input** (Free clock): after Rec, recording starts the moment you
+  play, so the loop begins exactly on your first note. The trigger level has
+  an input meter beside it.
 - Click-free: short crossfades at the loop seam, punch-in/out and start/stop.
 - The audio thread never allocates memory.
 

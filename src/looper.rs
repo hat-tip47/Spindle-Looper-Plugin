@@ -96,6 +96,14 @@ pub struct LooperStatus {
     pub armed: AtomicU8,
     /// Bit per track: will play when the transport starts.
     pub cued: AtomicU8,
+    /// Bit per track: counting in (transport clock).
+    pub counting: AtomicU8,
+    /// Beats left in the count-in.
+    pub count_beats: AtomicU8,
+    /// Bit per track: waiting for you to play (free clock).
+    pub listening: AtomicU8,
+    /// Loudest input sample of the last block (f32 bits).
+    pub input_peak: AtomicU32,
 }
 
 /// Drift (frames) a loop may have from the host's position before it's
@@ -119,6 +127,27 @@ pub struct Looper {
     last_bar: i64,
     armed: [bool; MAX_TRACKS],
     cued: [bool; MAX_TRACKS],
+
+    sr: f32,
+    /// Transport clock: bars of count-in before a new recording.
+    pub count_in: u32,
+    pub beats_per_bar: u32,
+    pub click_gain: f32,
+    /// Bars of count-in still to come, per armed track.
+    count_left: [u32; MAX_TRACKS],
+    /// Armed and already counting (past the first bar line).
+    counting: [bool; MAX_TRACKS],
+    last_beat: i64,
+    click_pos: usize,
+    click_len: usize,
+    click_freq: f32,
+    /// The count-in click for the last frame (add it to the output).
+    pub click: f32,
+    /// Free clock: a new recording waits until the input reaches this
+    /// (linear gain); None = start straight away.
+    pub trigger: Option<f32>,
+    listening: [bool; MAX_TRACKS],
+    input_peak: f32,
 }
 
 impl Looper {
@@ -136,6 +165,20 @@ impl Looper {
             last_bar: 0,
             armed: [false; MAX_TRACKS],
             cued: [false; MAX_TRACKS],
+            sr: 48000.0,
+            count_in: 0,
+            beats_per_bar: 4,
+            click_gain: 0.25,
+            count_left: [0; MAX_TRACKS],
+            counting: [false; MAX_TRACKS],
+            last_beat: 0,
+            click_pos: 0,
+            click_len: 0,
+            click_freq: 0.0,
+            click: 0.0,
+            trigger: None,
+            listening: [false; MAX_TRACKS],
+            input_peak: 0.0,
         }
     }
 
@@ -149,6 +192,7 @@ impl Looper {
 
     /// Not for the audio thread: allocates.
     pub fn prepare(&mut self, sr: f32) {
+        self.sr = sr;
         self.tracks.iter_mut().for_each(|t| t.prepare(sr));
         self.refresh();
     }
@@ -197,6 +241,7 @@ impl Looper {
                 // Back to free running: carry on from where everything is.
                 self.sync = false;
                 self.armed = [false; MAX_TRACKS];
+                self.counting = [false; MAX_TRACKS];
                 self.cued = [false; MAX_TRACKS];
                 self.refresh();
             }
@@ -207,6 +252,7 @@ impl Looper {
             // Switched on: measure the loops from the song position from now
             // on, without moving them. A stopped transport stops them below.
             self.sync = true;
+            self.listening = [false; MAX_TRACKS];
             self.clock = pos;
             self.tracks.iter_mut().for_each(|t| t.reanchor(pos));
             self.host_playing = true;
@@ -274,6 +320,18 @@ impl Looper {
             self.refresh();
             return;
         }
+        if std::mem::take(&mut self.listening[i]) {
+            return; // pressing anything again cancels the wait
+        }
+        if cmd == Cmd::RecDub && self.trigger.is_some() && self.tracks[i].state() == State::Empty {
+            self.listening[i] = true;
+            return;
+        }
+        self.free_command(i, cmd);
+    }
+
+    /// A track's control on the free clock, once any wait is over.
+    fn free_command(&mut self, i: usize, cmd: Cmd) {
         let was_running = self.any_running();
         let others = self.tracks.iter().enumerate().any(|(k, t)| k != i && t.is_running());
         let before = self.tracks[i].state();
@@ -301,10 +359,12 @@ impl Looper {
         if self.armed[i] {
             // Pressing anything again cancels the wait.
             self.armed[i] = false;
+            self.counting[i] = false;
             return;
         }
         if cmd == Cmd::RecDub && t.state() == State::Empty && (self.bar_len > 0 || !self.host_playing) {
             self.armed[i] = true;
+            self.count_left[i] = self.count_in;
             return;
         }
         if !self.host_playing && t.has_loop() && !t.is_running() {
@@ -355,19 +415,57 @@ impl Looper {
 
     /// One stereo frame in; the tracks' loops mixed (no dry signal).
     pub fn process_frame(&mut self, inp: [f32; 2], levels: &[f32; MAX_TRACKS]) -> [f32; 2] {
+        self.input_peak = self.input_peak.max(inp[0].abs()).max(inp[1].abs());
         if self.sync && self.host_playing && self.bar_len > 0 {
             let b = self.clock.div_euclid(self.bar_len as i64);
             if b != self.last_bar {
                 self.last_bar = b;
-                // A bar line: armed tracks start recording.
-                for (t, armed) in self.tracks.iter_mut().zip(&mut self.armed) {
-                    if std::mem::take(armed) {
-                        t.clock = self.clock;
-                        t.others_running = true;
-                        t.command(Cmd::RecDub);
+                // A bar line: armed tracks count in, then start recording.
+                for i in 0..MAX_TRACKS {
+                    if !self.armed[i] {
+                        continue;
+                    }
+                    if self.count_left[i] > 0 {
+                        self.count_left[i] -= 1;
+                        self.counting[i] = true;
+                        continue;
+                    }
+                    self.armed[i] = false;
+                    self.counting[i] = false;
+                    let t = &mut self.tracks[i];
+                    t.clock = self.clock;
+                    t.others_running = true;
+                    t.command(Cmd::RecDub);
+                }
+            }
+            // Count-in clicks, one per beat, the first of each bar higher.
+            let beats = self.beats_per_bar.max(1) as i64;
+            let beat = (self.clock * beats).div_euclid(self.bar_len as i64);
+            if beat != self.last_beat {
+                self.last_beat = beat;
+                if self.counting.iter().any(|c| *c) {
+                    self.click_pos = 0;
+                    self.click_len = (self.sr * 0.04) as usize;
+                    self.click_freq = if beat.rem_euclid(beats) == 0 { 1760.0 } else { 1100.0 };
+                }
+            }
+        } else if !self.sync && self.listening.iter().any(|l| *l) {
+            // Free clock: the first note you play starts the recording.
+            let thr = self.trigger.unwrap_or(0.0);
+            if inp[0].abs().max(inp[1].abs()) >= thr {
+                for i in 0..MAX_TRACKS {
+                    if std::mem::take(&mut self.listening[i]) {
+                        self.free_command(i, Cmd::RecDub);
                     }
                 }
             }
+        }
+        self.click = 0.0;
+        if self.click_pos < self.click_len {
+            let n = self.click_pos as f32;
+            let env = 1.0 - n / self.click_len as f32;
+            self.click = (std::f32::consts::TAU * self.click_freq * n / self.sr).sin() * env * env * self.click_gain;
+            self.click_pos += 1;
         }
         let mut out = [0.0f32; 2];
         let mut running = self.sync && self.host_playing;
@@ -395,6 +493,23 @@ impl Looper {
         self.status.bar_len.store(self.bar_len as u32, Ordering::Relaxed);
         self.status.armed.store(bits(&self.armed), Ordering::Relaxed);
         self.status.cued.store(bits(&self.cued), Ordering::Relaxed);
+        self.status.counting.store(bits(&self.counting), Ordering::Relaxed);
+        self.status.listening.store(bits(&self.listening), Ordering::Relaxed);
+        self.status.input_peak.store(std::mem::take(&mut self.input_peak).to_bits(), Ordering::Relaxed);
+        // Beats until recording starts, for the track counting in soonest.
+        let beats = self.beats_per_bar.max(1) as i64;
+        let into_bar = if self.bar_len > 0 {
+            // The clock already points at the next frame.
+            ((self.clock - 1).rem_euclid(self.bar_len as i64) * beats / self.bar_len as i64) as u32
+        } else {
+            0
+        };
+        let left = (0..MAX_TRACKS)
+            .filter(|&i| self.counting[i])
+            .map(|i| self.count_left[i] * beats as u32 + beats as u32 - into_bar)
+            .min()
+            .unwrap_or(0);
+        self.status.count_beats.store(left.min(255) as u8, Ordering::Relaxed);
     }
 }
 
@@ -596,6 +711,63 @@ mod tests {
     }
 
     /// Switching clocks while loops play doesn't move them.
+    #[test]
+    fn count_in_clicks_then_records() {
+        let mut l = looper();
+        l.count_in = 2;
+        l.beats_per_bar = 4;
+        let mut song = 0;
+        host_run(&mut l, &mut song, true, 200, 0.0); // halfway into bar 0
+        l.func(Func::RecDub);
+        // Rest of bar 0: armed, no clicks yet.
+        let mut clicks = 0;
+        let mut step = |l: &mut Looper, song: &mut i64, n: usize| {
+            for _ in 0..n {
+                l.set_host(true, true, *song, 400);
+                l.process_frame([0.5, 0.5], &[1.0; MAX_TRACKS]);
+                if l.click_pos == 1 {
+                    clicks += 1;
+                }
+                *song += 1;
+            }
+            l.publish();
+        };
+        step(&mut l, &mut song, 200);
+        assert_eq!(l.tracks[0].state(), State::Empty);
+        // Two bars of count-in: 8 clicks, still not recording.
+        step(&mut l, &mut song, 800);
+        assert_eq!(l.tracks[0].state(), State::Empty);
+        assert_eq!(l.status.counting.load(Ordering::Relaxed), 1);
+        assert_eq!(l.status.count_beats.load(Ordering::Relaxed), 1);
+        // Bar 3 starts: recording.
+        step(&mut l, &mut song, 1);
+        assert_eq!(clicks, 8);
+        assert_eq!(l.tracks[0].state(), State::Recording);
+        assert_eq!(l.status.counting.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn free_clock_waits_for_input() {
+        let mut l = looper();
+        l.trigger = Some(0.1);
+        l.func(Func::RecDub);
+        run(&mut l, 500, 0.01); // hum below the trigger
+        l.publish();
+        assert_eq!(l.tracks[0].state(), State::Empty);
+        assert_eq!(l.status.listening.load(Ordering::Relaxed), 1);
+        run(&mut l, 1000, 0.5); // play
+        assert_eq!(l.tracks[0].state(), State::Recording);
+        l.func(Func::RecDub);
+        assert_eq!(l.tracks[0].len(), 1000, "loop starts on the first note");
+
+        // Pressing Rec again while waiting cancels it.
+        l.func(Func::NextTrack);
+        l.func(Func::RecDub);
+        l.func(Func::RecDub);
+        run(&mut l, 100, 0.5);
+        assert_eq!(l.tracks[1].state(), State::Empty);
+    }
+
     #[test]
     fn switching_clock_keeps_loops_in_place() {
         let mut l = looper();
